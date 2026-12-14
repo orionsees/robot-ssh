@@ -1,0 +1,50 @@
+# Push a tag like v1.2.3 (matching Cargo.toml's version) to build the Linux
+# binaries and publish them as a release.  Installed copies update themselves.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches Cargo.toml
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $v"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - run: cp target/release/robot-ssh-gui robot-ssh-gui-linux-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robot-ssh-gui-linux-${{ matrix.arch }}
+          path: robot-ssh-gui-linux-${{ matrix.arch }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x robot-ssh-gui-linux-*
+          gh release create "$GITHUB_REF_NAME" robot-ssh-gui-linux-* \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

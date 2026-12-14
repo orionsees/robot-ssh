@@ -84,7 +84,7 @@ fn same_file_contents(a: &Path, b: &Path) -> bool {
 }
 
 pub fn binary_is_current() -> bool {
-    let Ok(me) = std::env::current_exe() else { return false };
+    let Some(me) = crate::update::current_exe() else { return false };
     let inst = installed_bin();
     me == inst || same_file_contents(&me, &inst)
 }
@@ -173,7 +173,7 @@ pub fn ssh(robot: &str, command: &str, input: Option<&str>, timeout: Duration) -
 /// Run a command on a robot, logging in with a password instead of a key.
 /// ssh gets the password from this program in askpass mode.
 fn ssh_with_password(robot: &str, password: &str, command: &str, input: &str) -> Out {
-    let me = std::env::current_exe().unwrap_or_else(|_| installed_bin());
+    let me = crate::update::current_exe().unwrap_or_else(installed_bin);
     let mut c = ssh_cmd(
         robot,
         &[
@@ -306,7 +306,7 @@ fn sync_registry(fl: &Fleet, robots: &[Robot], say: Say) -> std::io::Result<Vec<
 /// Copy this binary to ~/.local/bin (it is the ssh ProxyCommand) and add a
 /// desktop launcher.
 fn install_binary(fl: &Fleet) -> Result<String, String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = crate::update::current_exe().ok_or("cannot find this program's path")?;
     let target = installed_bin();
     let dir = target.parent().unwrap();
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

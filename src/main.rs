@@ -8,6 +8,7 @@ mod fleet;
 mod ops;
 mod settings;
 mod sshconf;
+mod update;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,6 +28,8 @@ robot-ssh-gui — reach robots by name (`ssh NAME`) although their IPs change
     robot-ssh-gui locate NAME              print NAME's current IP
     robot-ssh-gui scan                     every SSH host on the subnet, named if known
     robot-ssh-gui proxy NAME PORT          ssh ProxyCommand (written to ~/.ssh/config)
+    robot-ssh-gui update                   install the latest release (the GUI does this at start)
+    robot-ssh-gui --version
 
 A fleet is a directory with robots.conf (NAME USER per line) and
 known_hosts_robots (the robots' host keys), the files robot-ssh uses.";
@@ -65,6 +68,26 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
+        ["-V" | "--version" | "version"] => {
+            println!("{} {}", ops::APP, update::VERSION);
+            ExitCode::SUCCESS
+        }
+        ["update"] => match update::update(&say) {
+            Ok(update::Outcome::UpToDate) => {
+                println!("{} {} is the latest release", ops::APP, update::VERSION);
+                ExitCode::SUCCESS
+            }
+            Ok(update::Outcome::Updated { version, paths }) => {
+                for p in &paths {
+                    println!("✔ {} is now {version}", p.display());
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprint(&e);
+                ExitCode::FAILURE
+            }
+        },
         ["proxy", name, port] => {
             let Ok(port) = port.parse::<u16>() else { return ExitCode::from(2) };
             match finder::resolve(name, port, &log) {

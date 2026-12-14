@@ -1,6 +1,6 @@
 [package]
 name = "robot-ssh-gui"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "GUI to set up a PC for an SSH robot fleet (robots.conf + known_hosts_robots) and manage access"
 
@@ -10,6 +10,7 @@ egui = { version = "0.38", default-features = false, features = ["monochrome_emo
 serde_json = "1"
 base64 = "0.22"
 sha2 = "0.10"
+ureq = "3"
 
 [profile.release]
 opt-level = 3

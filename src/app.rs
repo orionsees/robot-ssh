@@ -59,6 +59,8 @@ struct Shared {
     scanning: bool,
     preview: Option<Preview>,
     git: Option<GitInfo>,
+    /// Set once a newer release has been installed over this binary.
+    updated: Option<String>,
     // requests to the UI thread
     reload_fleet: bool,
     refresh_status: Vec<String>,
@@ -118,6 +120,8 @@ pub struct App {
     grant_targets: BTreeSet<String>,
     revoke_text: String,
     conf_text: String,
+    /// This binary's path, taken before an update can replace it.
+    exe: Option<PathBuf>,
 }
 
 impl App {
@@ -141,10 +145,14 @@ impl App {
             grant_targets: BTreeSet::new(),
             revoke_text: String::new(),
             conf_text: String::new(),
+            exe: crate::update::current_exe(),
         };
         match fleet {
             Some(f) => app.open_fleet(f),
             None => app.page = Page::Fleet,
+        }
+        if crate::update::auto_enabled() {
+            app.check_update();
         }
         app
     }
@@ -169,6 +177,18 @@ impl App {
         std::thread::spawn(move || {
             f(&w);
             w.with(|s| s.tasks.remove(&id));
+        });
+    }
+
+    /// Install a newer release over this binary if there is one.
+    fn check_update(&mut self) {
+        self.spawn("Checking for updates", |w| match crate::update::update(&|m| w.say(m)) {
+            Ok(crate::update::Outcome::UpToDate) => {}
+            Ok(crate::update::Outcome::Updated { version, .. }) => {
+                w.say(&format!("✔ Updated to {version}. Restart to use it."));
+                w.with(|s| s.updated = Some(version));
+            }
+            Err(e) => w.say(&format!("! Update check: {e}")),
         });
     }
 
@@ -363,6 +383,13 @@ impl App {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("v{}", crate::update::VERSION)).weak());
+                let updated = self.lock().updated.clone();
+                if let (Some(v), Some(exe)) = (updated, &self.exe) {
+                    if ui.button(RichText::new(format!("⟳ Restart to use v{v}")).color(GREEN)).clicked() {
+                        crate::update::restart(exe);
+                    }
+                }
                 if ui.button("⟳ Reload").on_hover_text("Re-read the fleet files and check everything again").clicked() {
                     self.reload_fleet();
                     self.refresh_all();

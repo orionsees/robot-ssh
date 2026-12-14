@@ -82,6 +82,6 @@ pub fn find_fleet(arg: Option<PathBuf>, settings: &Settings) -> Option<Fleet> {
         }
     }
     let cwd = std::env::current_dir().ok();
-    let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let exe = crate::update::current_exe().and_then(|e| e.parent().map(Path::to_path_buf));
     [cwd, exe].into_iter().flatten().find_map(|d| search_up(&d)).map(Fleet::new)
 }
