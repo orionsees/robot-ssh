@@ -37,6 +37,10 @@ pub fn desktop_file() -> PathBuf {
     finder::home().join(".local/share/applications").join(format!("{APP}.desktop"))
 }
 
+pub fn icon_file() -> PathBuf {
+    finder::home().join(".local/share/icons/hicolor/256x256/apps").join(format!("{APP}.png"))
+}
+
 pub fn which(cmd: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths).map(|p| p.join(cmd)).find(|p| p.is_file())
@@ -322,11 +326,15 @@ fn install_binary(fl: &Fleet) -> Result<String, String> {
     if let Some(d) = desktop.parent() {
         let _ = std::fs::create_dir_all(d);
     }
+    let icon = icon_file();
+    let have_icon = icon.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+        && std::fs::write(&icon, crate::theme::ICON_PNG).is_ok();
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=Robot SSH\nComment=Set up SSH access to the robot fleet\n\
-         Exec=\"{}\" --fleet \"{}\"\nIcon=network-server\nTerminal=false\nCategories=Network;Development;\n",
+         Exec=\"{}\" --fleet \"{}\"\nIcon={}\nStartupWMClass={APP}\nTerminal=false\nCategories=Network;Development;\n",
         target.display(),
-        fl.dir.display()
+        fl.dir.display(),
+        if have_icon { icon.display().to_string() } else { "network-server".into() },
     );
     let _ = std::fs::write(&desktop, entry);
     let mut msg = format!("{}", target.display());
@@ -550,6 +558,17 @@ pub fn doctor_local(fl: &Fleet) -> Vec<Check> {
             if nets.is_empty() { "none".into() } else { nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ") }
         ),
         "connect this PC to the robots' Wi-Fi",
+        None,
+    ));
+
+    let term = terminal();
+    checks.push(check(
+        term.is_some(),
+        match &term {
+            Some(t) => format!("terminal for robot sessions: {}", t.name()),
+            None => "terminal for robot sessions: none found".into(),
+        },
+        "install a terminal emulator, or set $TERMINAL",
         None,
     ));
     checks
@@ -844,40 +863,115 @@ pub fn shutdown(names: &[String], say: Say) -> bool {
 
 // ── opening sessions ────────────────────────────────────────────────────────
 
-/// Open an interactive ssh session to the robot in a terminal window.
+/// The terminal emulator this PC's user chose, and how to hand it a command.
+#[derive(Clone, Debug)]
+pub struct Terminal {
+    pub program: String,
+    /// Arguments that go before the command (e.g. `--` or `-e`).
+    pub before: Vec<String>,
+}
+
+impl Terminal {
+    pub fn name(&self) -> String {
+        Path::new(&self.program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.program.clone())
+    }
+}
+
+/// How a known terminal takes the command to run.
+fn exec_args(program: &str) -> Option<&'static [&'static str]> {
+    let base = Path::new(program).file_name()?.to_str()?;
+    Some(match base {
+        "gnome-terminal" | "gnome-terminal.wrapper" | "ptyxis" | "kgx" | "gnome-console" => &["--"],
+        "kitty" | "foot" | "footclient" | "xdg-terminal-exec" => &[],
+        "wezterm" => &["start", "--"],
+        "xfce4-terminal" | "mate-terminal" | "terminator" | "tilix" => &["-x"],
+        "konsole" | "alacritty" | "ghostty" | "rio" | "xterm" | "uxterm" | "urxvt" | "rxvt" | "st" | "qterminal"
+        | "deepin-terminal" | "x-terminal-emulator" => &["-e"],
+        _ => return None,
+    })
+}
+
+fn gsetting(schema: &str, key: &str) -> Option<String> {
+    let v = run_capture("gsettings", &["get", schema, key])?;
+    let v = v.trim().trim_matches('\'').trim().to_string();
+    (!v.is_empty()).then_some(v)
+}
+
+/// A terminal named by a setting (program, maybe with options), if installed.
+fn terminal_from(command: &str, exec_arg: Option<String>) -> Option<Terminal> {
+    let mut words = command.split_whitespace();
+    let program = words.next()?.to_string();
+    if which(&program).is_none() && !Path::new(&program).is_file() {
+        return None;
+    }
+    let mut before: Vec<String> = words.map(String::from).collect();
+    match exec_args(&program) {
+        Some(a) => before.extend(a.iter().map(|s| s.to_string())),
+        None => before.push(exec_arg.unwrap_or_else(|| "-e".into())),
+    }
+    Some(Terminal { program, before })
+}
+
+fn ini_value(path: &Path, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines().find_map(|l| l.trim().strip_prefix(key)?.trim_start().strip_prefix('=').map(|v| v.trim().to_string()))
+}
+
+/// The default terminal: $TERMINAL, then the desktop's own setting (GNOME,
+/// Cinnamon, MATE, KDE, Xfce), then xdg-terminal-exec, the Debian
+/// alternative, and finally any terminal that is installed.
+fn find_terminal() -> Option<Terminal> {
+    if let Some(t) = std::env::var("TERMINAL").ok().and_then(|t| terminal_from(&t, None)) {
+        return Some(t);
+    }
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| finder::home().join(".config"));
+    let from_desktop = if desktop.contains("cinnamon") {
+        let s = "org.cinnamon.desktop.default-applications.terminal";
+        gsetting(s, "exec").and_then(|t| terminal_from(&t, gsetting(s, "exec-arg")))
+    } else if desktop.contains("mate") {
+        let s = "org.mate.applications-terminal";
+        gsetting(s, "exec").and_then(|t| terminal_from(&t, gsetting(s, "exec-arg")))
+    } else if desktop.contains("kde") {
+        ini_value(&config.join("kdeglobals"), "TerminalApplication").and_then(|t| terminal_from(&t, None))
+    } else if desktop.contains("xfce") {
+        ini_value(&config.join("xfce4/helpers.rc"), "TerminalEmulator").and_then(|t| terminal_from(&t, None))
+    } else {
+        // GNOME, Ubuntu, Budgie, Pantheon...: only a choice the user made;
+        // the stock value is plain gnome-terminal even where it isn't installed.
+        let s = "org.gnome.desktop.default-applications.terminal";
+        gsetting(s, "exec").filter(|t| t != "gnome-terminal").and_then(|t| terminal_from(&t, gsetting(s, "exec-arg")))
+    };
+    from_desktop.or_else(|| {
+        [
+            "xdg-terminal-exec", "x-terminal-emulator", "ptyxis", "gnome-terminal", "kgx", "konsole", "xfce4-terminal",
+            "mate-terminal", "tilix", "terminator", "kitty", "alacritty", "wezterm", "ghostty", "foot", "xterm",
+        ]
+        .iter()
+        .find_map(|t| terminal_from(t, None))
+    })
+}
+
+/// The default terminal, looked up once.
+pub fn terminal() -> Option<Terminal> {
+    static T: std::sync::OnceLock<Option<Terminal>> = std::sync::OnceLock::new();
+    T.get_or_init(find_terminal).clone()
+}
+
+/// Open an interactive ssh session to the robot in the default terminal.
+/// If ssh cannot connect the window stays open so the error can be read.
 pub fn open_terminal(name: &str) -> Result<String, String> {
-    let ssh_line = format!("ssh {name}");
-    let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
-    if let Ok(t) = std::env::var("TERMINAL") {
-        candidates.push((t, vec!["-e".into(), "ssh".into(), name.into()]));
-    }
-    for (term, pre) in [
-        ("x-terminal-emulator", vec!["-e"]),
-        ("gnome-terminal", vec!["--"]),
-        ("konsole", vec!["-e"]),
-        ("xfce4-terminal", vec!["-x"]),
-        ("kitty", vec![]),
-        ("alacritty", vec!["-e"]),
-        ("wezterm", vec!["start", "--"]),
-        ("xterm", vec!["-e"]),
-    ] {
-        let mut args: Vec<String> = pre.into_iter().map(String::from).collect();
-        args.extend(["ssh".to_string(), name.to_string()]);
-        candidates.push((term.into(), args));
-    }
-    for (term, args) in candidates {
-        if which(&term).is_some() || Path::new(&term).is_file() {
-            Command::new(&term)
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("{term}: {e}"))?;
-            return Ok(format!("opened `{ssh_line}` in {term}"));
-        }
-    }
-    Err(format!("no terminal emulator found; run `{ssh_line}` yourself"))
+    let t = terminal().ok_or_else(|| format!("no terminal emulator found; run `ssh {name}` yourself"))?;
+    let script = "ssh \"$1\"; [ $? -eq 255 ] && { printf '\\nCould not connect. Press Enter to close.'; read _; }";
+    Command::new(&t.program)
+        .args(&t.before)
+        .args(["sh", "-c", script, "robot-ssh", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{}: {e}", t.name()))?;
+    Ok(format!("opened `ssh {name}` in {}", t.name()))
 }
 
 pub fn open_vscode(name: &str, user: &str) -> Result<String, String> {

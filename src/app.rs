@@ -12,10 +12,8 @@ use crate::fleet::{self, Fleet, PubKey, Robot};
 use crate::ops::{self, Check, Fix, GitInfo, KeyEntry, Login, RobotState, Who};
 use crate::settings::{self, Settings};
 use crate::sshconf;
+use crate::theme::{self, ACCENT, AMBER, GREEN, RED};
 
-const GREEN: Color32 = Color32::from_rgb(70, 170, 90);
-const RED: Color32 = Color32::from_rgb(215, 80, 70);
-const AMBER: Color32 = Color32::from_rgb(215, 160, 40);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -122,10 +120,14 @@ pub struct App {
     conf_text: String,
     /// This binary's path, taken before an update can replace it.
     exe: Option<PathBuf>,
+    logo: Option<egui::TextureHandle>,
+    log_open: bool,
+    has_vscode: bool,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, fleet_arg: Option<PathBuf>) -> Self {
+        theme::apply(&cc.egui_ctx);
         let settings = Settings::load();
         let fleet = settings::find_fleet(fleet_arg, &settings);
         let mut app = App {
@@ -146,6 +148,9 @@ impl App {
             revoke_text: String::new(),
             conf_text: String::new(),
             exe: crate::update::current_exe(),
+            logo: theme::logo_texture(&cc.egui_ctx),
+            log_open: false,
+            has_vscode: ops::which("code").is_some(),
         };
         match fleet {
             Some(f) => app.open_fleet(f),
@@ -371,28 +376,36 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("Robot SSH").strong());
-            ui.separator();
+            if let Some(t) = &self.logo {
+                ui.add(egui::Image::new(egui::load::SizedTexture::new(t.id(), [30.0, 30.0])));
+            }
+            ui.label(RichText::new("Robot SSH").size(20.0).strong());
+            ui.add_space(10.0);
             match &self.fleet {
                 Some(f) => {
-                    ui.label("Fleet:");
-                    ui.monospace(f.dir.display().to_string());
+                    let name = f.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.dir.display().to_string());
+                    let resp = ui
+                        .add(egui::Button::new(RichText::new(format!("📁 {name}")).weak()).frame(false))
+                        .on_hover_text(format!("Fleet: {}\nClick to open another fleet", f.dir.display()));
+                    if resp.clicked() {
+                        self.page = Page::Fleet;
+                    }
                 }
                 None => {
-                    ui.colored_label(AMBER, "no fleet open");
+                    theme::pill(ui, AMBER, "no fleet open");
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("v{}", crate::update::VERSION)).weak());
-                let updated = self.lock().updated.clone();
-                if let (Some(v), Some(exe)) = (updated, &self.exe) {
-                    if ui.button(RichText::new(format!("⟳ Restart to use v{v}")).color(GREEN)).clicked() {
-                        crate::update::restart(exe);
-                    }
-                }
-                if ui.button("⟳ Reload").on_hover_text("Re-read the fleet files and check everything again").clicked() {
+                ui.label(RichText::new(format!("v{}", crate::update::VERSION)).weak().small());
+                if ui.button("⟳").on_hover_text("Re-read the fleet files and check everything again").clicked() {
                     self.reload_fleet();
                     self.refresh_all();
+                }
+                let updated = self.lock().updated.clone();
+                if let (Some(v), Some(exe)) = (updated, &self.exe) {
+                    if ui.add(theme::primary(&format!("⟳ Restart to use v{v}"))).clicked() {
+                        crate::update::restart(exe);
+                    }
                 }
                 let tasks: Vec<String> = self.lock().tasks.values().cloned().collect::<BTreeSet<_>>().into_iter().collect();
                 if !tasks.is_empty() {
@@ -404,50 +417,92 @@ impl App {
     }
 
     fn nav(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         let not_ready = self.lock().local_checks.as_ref().is_some_and(|c| c.iter().any(|c| !c.ok));
         let refused = self.lock().status.values().any(|s| s.state.as_ref().is_some_and(|st| st.login != Login::Ok));
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let width = ui.available_width();
         for (page, label, warn) in [
-            (Page::Robots, "🖧  Robots", refused),
-            (Page::Setup, "🛠  Setup", not_ready),
-            (Page::Access, "🔑  Access", false),
-            (Page::Network, "📡  Network", false),
-            (Page::Fleet, "📁  Fleet & git", false),
+            (Page::Robots, "🖧   Robots", refused),
+            (Page::Setup, "🛠   Setup", not_ready),
+            (Page::Access, "🔑   Access", false),
+            (Page::Network, "📡   Network", false),
+            (Page::Fleet, "📁   Fleet & git", false),
         ] {
-            let text = if warn { RichText::new(format!("{label}  •")).color(AMBER) } else { RichText::new(label) };
-            ui.selectable_value(&mut self.page, page, text);
+            let selected = self.page == page;
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 36.0), egui::Sense::click());
+            ui.add_space(-4.0);
+            let p = ui.painter();
+            if selected {
+                p.rect_filled(rect, 8.0, ACCENT.gamma_multiply(0.18));
+                let bar = egui::Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 8.0), egui::vec2(3.0, rect.height() - 16.0));
+                p.rect_filled(bar, 2.0, ACCENT);
+            } else if resp.hovered() {
+                p.rect_filled(rect, 8.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            let color = if selected { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
+            p.text(rect.left_center() + egui::vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, label, font.clone(), color);
+            if warn {
+                p.circle_filled(rect.right_center() - egui::vec2(14.0, 0.0), 4.0, AMBER);
+            }
+            if resp.clicked() {
+                self.page = page;
+            }
         }
     }
 
-    fn log_panel(&mut self, ui: &mut Ui) {
+    fn log_line(line: &str) -> RichText {
+        let t = line.trim_start();
+        let color = if t.starts_with('✔') {
+            Some(GREEN)
+        } else if t.starts_with('✖') || t.contains(" ✖ ") {
+            Some(RED)
+        } else if t.starts_with('!') || t.starts_with("──") {
+            Some(AMBER)
+        } else {
+            None
+        };
+        let mut rt = RichText::new(line).monospace();
+        if let Some(c) = color {
+            rt = rt.color(c);
+        }
+        rt
+    }
+
+    /// The log: one line (the latest message) until opened.
+    fn log_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.strong("Log");
-            if ui.small_button("Clear").clicked() {
-                self.lock().log.clear();
+            let arrow = if self.log_open { "⏷ Log" } else { "⏵ Log" };
+            if ui.add(egui::Button::new(RichText::new(arrow).strong()).frame(false)).clicked() {
+                self.log_open = !self.log_open;
             }
-            if ui.small_button("Copy").clicked() {
-                let text = self.lock().log.join("\n");
-                ui.ctx().copy_text(text);
+            if self.log_open {
+                if ui.small_button("Clear").clicked() {
+                    self.lock().log.clear();
+                }
+                if ui.small_button("Copy").clicked() {
+                    let text = self.lock().log.join("\n");
+                    ui.ctx().copy_text(text);
+                }
+            } else if let Some(last) = self.last_log_line() {
+                let resp = ui.add(egui::Label::new(Self::log_line(&last)).truncate().sense(egui::Sense::click()));
+                if resp.on_hover_text("Show the whole log").clicked() {
+                    self.log_open = true;
+                }
             }
         });
+    }
+
+    fn last_log_line(&self) -> Option<String> {
+        self.lock().log.iter().rev().find(|l| !l.trim().is_empty() && l.as_str() != "<shot>").cloned()
+    }
+
+    fn log_panel(&mut self, ui: &mut Ui) {
+        self.log_bar(ui);
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
             let log = self.lock().log.clone();
             for line in log {
-                let t = line.trim_start();
-                let color = if t.starts_with('✔') {
-                    Some(GREEN)
-                } else if t.starts_with('✖') || t.contains(" ✖ ") {
-                    Some(RED)
-                } else if t.starts_with('!') || t.starts_with("──") {
-                    Some(AMBER)
-                } else {
-                    None
-                };
-                let mut rt = RichText::new(line).monospace();
-                if let Some(c) = color {
-                    rt = rt.color(c);
-                }
-                ui.label(rt);
+                ui.label(Self::log_line(&line));
             }
         });
     }
@@ -455,118 +510,191 @@ impl App {
     // ── pages ───────────────────────────────────────────────────────────────
 
     fn page_robots(&mut self, ui: &mut Ui) {
+        let status = self.lock().status.clone();
+        let robots = self.robots.clone();
+        let online = robots
+            .iter()
+            .filter(|r| status.get(&r.name).and_then(|s| s.state.as_ref()).is_some_and(|s| s.login == Login::Ok))
+            .count();
+        let checking = status.values().any(|s| s.checking);
         ui.horizontal(|ui| {
-            ui.heading("Robots");
-            ui.add_space(12.0);
-            if ui.button("⟳ Check all").clicked() {
-                let n = self.names();
-                self.refresh_status(n);
+            ui.heading(RichText::new("Robots").strong());
+            if !robots.is_empty() {
+                if checking {
+                    theme::pill(ui, ui.visuals().weak_text_color(), "checking…");
+                } else {
+                    let color = if online == robots.len() { GREEN } else { AMBER };
+                    theme::pill(ui, color, &format!("{online} of {} reachable", robots.len()));
+                }
             }
-            if ui.button("➕ Add robot…").clicked() {
-                self.open_add(String::new(), String::new(), String::new(), false);
-            }
-            if ui.button("📡 Scan network").clicked() {
-                self.page = Page::Network;
-                self.scan();
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(theme::primary("➕ Add robot")).clicked() {
+                    self.open_add(String::new(), String::new(), String::new(), false);
+                }
+                if ui.button("📡 Scan network").clicked() {
+                    self.page = Page::Network;
+                    self.scan();
+                }
+                if ui.add_enabled(!checking, egui::Button::new("⟳ Check all")).clicked() {
+                    let n = self.names();
+                    self.refresh_status(n);
+                }
+            });
         });
         if let Some(e) = &self.fleet_error {
             ui.colored_label(RED, e);
         }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
 
         self.setup_banner(ui);
         self.access_banner(ui);
 
-        if self.robots.is_empty() {
-            ui.add_space(20.0);
-            ui.label("No robots in this fleet yet.");
-            ui.label("Add one with its name, login user and current IP (scan the network if you don't know it).");
+        if robots.is_empty() {
+            ui.add_space(60.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No robots in this fleet yet").size(18.0).strong());
+                ui.label(RichText::new("Add one with its name, login user and current IP.\nDon't know the IP? Scan the network.").weak());
+                ui.add_space(10.0);
+                if ui.add(theme::primary("➕ Add robot")).clicked() {
+                    self.open_add(String::new(), String::new(), String::new(), false);
+                }
+                if ui.button("📡 Scan network").clicked() {
+                    self.page = Page::Network;
+                    self.scan();
+                }
+            });
             return;
         }
 
-        let status = self.lock().status.clone();
-        let robots = self.robots.clone();
-        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new("robots").striped(true).num_columns(6).spacing([14.0, 8.0]).show(ui, |ui| {
-                let mut all = !robots.is_empty() && robots.iter().all(|r| self.selected.contains(&r.name));
-                if ui.checkbox(&mut all, "").changed() {
-                    self.selected = if all { robots.iter().map(|r| r.name.clone()).collect() } else { BTreeSet::new() };
-                }
-                for h in ["Robot", "User", "Address", "Login", ""] {
-                    ui.strong(h);
-                }
-                ui.end_row();
+        self.selection_bar(ui, &robots);
 
-                for r in &robots {
-                    let st = status.get(&r.name).cloned().unwrap_or_default();
-                    let mut sel = self.selected.contains(&r.name);
-                    if ui.checkbox(&mut sel, "").changed() {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let gap = 12.0;
+            let avail = ui.available_width() - 2.0;
+            let cols = ((avail + gap) / (330.0 + gap)).floor().max(1.0) as usize;
+            let card_w = (avail - gap * (cols as f32 - 1.0)) / cols as f32;
+            for row in robots.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for r in row {
+                        let st = status.get(&r.name).cloned().unwrap_or_default();
+                        self.robot_card(ui, r, &st, card_w);
+                    }
+                });
+                ui.add_space(gap - ui.spacing().item_spacing.y);
+            }
+        });
+    }
+
+    /// Actions on the selected robots; shown only while some are selected.
+    fn selection_bar(&mut self, ui: &mut Ui, robots: &[Robot]) {
+        let sel: Vec<String> = robots.iter().map(|r| r.name.clone()).filter(|n| self.selected.contains(n)).collect();
+        if sel.is_empty() {
+            return;
+        }
+        theme::banner(ACCENT).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} selected", sel.len())).strong());
+                ui.add_space(6.0);
+                if ui.button("⟳ Check").clicked() {
+                    self.refresh_status(sel.clone());
+                }
+                if ui.button("🔑 Authorize…").on_hover_text("Copy this PC's key to them, using their passwords").clicked() {
+                    self.dialog = Some(Dialog::Authorize(sel.iter().map(|n| (n.clone(), String::new())).collect()));
+                }
+                if ui.button("Enable shutdown…").on_hover_text("Once per robot: allow power-off without a sudo password").clicked() {
+                    self.dialog = Some(Dialog::EnableShutdown(sel.iter().map(|n| (n.clone(), String::new())).collect()));
+                }
+                if ui.button(RichText::new("🔌 Shut down…").color(RED)).clicked() {
+                    self.dialog = Some(Dialog::Shutdown(sel.clone()));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Select all").clicked() {
+                        self.selected = robots.iter().map(|r| r.name.clone()).collect();
+                    }
+                    if ui.button("Clear").clicked() {
+                        self.selected.clear();
+                    }
+                });
+            });
+        });
+        ui.add_space(8.0);
+    }
+
+    fn status_text(st: &RobotStatus) -> (Color32, String) {
+        match &st.state {
+            None if st.checking => (Color32::GRAY, "Checking…".into()),
+            None => (Color32::GRAY, "Not checked".into()),
+            Some(s) => match &s.login {
+                Login::Ok => (GREEN, "Online".into()),
+                Login::NotFound => (AMBER, "Not found on the network".into()),
+                Login::KeyRefused => (RED, "This PC's key is not accepted".into()),
+                Login::HostKeyMismatch => (RED, "Host key changed".into()),
+                Login::Other(e) => {
+                    let mut c = e.chars();
+                    (RED, c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default())
+                }
+            },
+        }
+    }
+
+    fn robot_card(&mut self, ui: &mut Ui, r: &Robot, st: &RobotStatus, width: f32) {
+        let selected = self.selected.contains(&r.name);
+        let ok = st.state.as_ref().is_some_and(|s| s.login == Login::Ok);
+        let (color, text) = Self::status_text(st);
+        let stroke_w = if selected { 1.5 } else { 1.0 };
+        let mut frame = theme::card(ui);
+        if selected {
+            frame = frame.stroke(egui::Stroke::new(stroke_w, ACCENT));
+        }
+        frame.show(ui, |ui| {
+            ui.set_width(width - 28.0 - 2.0 * stroke_w);
+            ui.set_min_height(118.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let mut sel = selected;
+                    if ui.checkbox(&mut sel, "").on_hover_text("Select, to act on several robots at once").changed() {
                         if sel {
                             self.selected.insert(r.name.clone());
                         } else {
                             self.selected.remove(&r.name);
                         }
                     }
-                    ui.label(RichText::new(&r.name).strong());
-                    ui.label(&r.user);
-                    ui.monospace(st.state.as_ref().and_then(|s| s.ip.clone()).unwrap_or_else(|| "–".into()));
-                    ui.horizontal(|ui| {
-                        if st.checking {
-                            ui.spinner();
-                        }
-                        match &st.state {
-                            None if !st.checking => {
-                                ui.weak("not checked");
-                            }
-                            None => {}
-                            Some(s) if s.login == Login::Ok => {
-                                ui.colored_label(GREEN, "✔ ok");
-                            }
-                            Some(s) => {
-                                let color = if s.login == Login::NotFound { AMBER } else { RED };
-                                let resp = ui.colored_label(color, format!("✖ {}", s.login.text()));
-                                if let Some(h) = st.check.as_ref().and_then(|c| c.hint.clone()) {
-                                    resp.on_hover_text(h);
-                                }
-                            }
-                        }
+                    theme::dot(ui, color);
+                    ui.label(RichText::new(&r.name).size(18.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.robot_menu(ui, r, st);
                     });
-                    ui.horizontal(|ui| self.robot_actions(ui, r, &st));
-                    ui.end_row();
-                }
-            });
-
-            ui.add_space(10.0);
-            let sel: Vec<String> = robots.iter().map(|r| r.name.clone()).filter(|n| self.selected.contains(n)).collect();
-            ui.horizontal(|ui| {
-                ui.label(format!("{} selected:", sel.len()));
-                ui.add_enabled_ui(!sel.is_empty(), |ui| {
-                    if ui.button("⟳ Check").clicked() {
-                        self.refresh_status(sel.clone());
+                });
+                let ip = st.state.as_ref().and_then(|s| s.ip.clone()).unwrap_or_else(|| "–".into());
+                ui.label(RichText::new(format!("{}@{ip}", r.user)).monospace().weak());
+                ui.horizontal(|ui| {
+                    if st.checking {
+                        ui.spinner();
                     }
-                    if ui.button("🔑 Authorize…").on_hover_text("Copy this PC's key to them, using their passwords").clicked() {
-                        self.dialog = Some(Dialog::Authorize(sel.iter().map(|n| (n.clone(), String::new())).collect()));
-                    }
-                    if ui.button("Enable shutdown…").on_hover_text("Once per robot: allow power-off without a sudo password").clicked() {
-                        self.dialog = Some(Dialog::EnableShutdown(sel.iter().map(|n| (n.clone(), String::new())).collect()));
-                    }
-                    if ui.button(RichText::new("🔌 Shut down…").color(RED)).clicked() {
-                        self.dialog = Some(Dialog::Shutdown(sel.clone()));
+                    let resp = ui.label(RichText::new(text).color(color));
+                    if let Some(h) = st.check.as_ref().and_then(|c| c.hint.clone()) {
+                        resp.on_hover_text(h);
                     }
                 });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| self.robot_actions(ui, r, st, ok));
             });
         });
     }
 
-    fn robot_actions(&mut self, ui: &mut Ui, r: &Robot, st: &RobotStatus) {
-        let ok = st.state.as_ref().is_some_and(|s| s.login == Login::Ok);
-        if ui.add_enabled(ok, egui::Button::new("Terminal")).on_hover_text(format!("ssh {}", r.name)).clicked() {
+    fn robot_actions(&mut self, ui: &mut Ui, r: &Robot, st: &RobotStatus, ok: bool) {
+        let term = ops::terminal().map(|t| t.name()).unwrap_or_else(|| "a terminal".into());
+        let btn = if ok { theme::primary(">_ Terminal") } else { egui::Button::new(">_ Terminal") };
+        if ui.add_enabled(ok, btn).on_hover_text(format!("ssh {} in {term}", r.name)).clicked() {
             let m = ops::open_terminal(&r.name).unwrap_or_else(|e| format!("✖ {e}"));
             self.say(&m);
         }
-        let login = st.state.as_ref().map(|s| s.login.clone());
-        match login {
+        if self.has_vscode && ui.add_enabled(ok, egui::Button::new("VS Code")).on_hover_text(format!("Open /home/{} on {} in VS Code", r.user, r.name)).clicked() {
+            let m = ops::open_vscode(&r.name, &r.user).unwrap_or_else(|e| format!("✖ {e}"));
+            self.say(&m);
+        }
+        match st.state.as_ref().map(|s| &s.login) {
             Some(Login::KeyRefused) => {
                 if ui.button("🔑 Authorize…").clicked() {
                     self.dialog = Some(Dialog::Authorize(vec![(r.name.clone(), String::new())]));
@@ -578,19 +706,23 @@ impl App {
                     self.open_add(r.name.clone(), r.user.clone(), ip, true);
                 }
             }
+            Some(Login::NotFound) => {
+                if ui.button("⟳ Retry").clicked() {
+                    self.refresh_status(vec![r.name.clone()]);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn robot_menu(&mut self, ui: &mut Ui, r: &Robot, st: &RobotStatus) {
+        let ok = st.state.as_ref().is_some_and(|s| s.login == Login::Ok);
         ui.menu_button("☰", |ui| {
-            if ui.button("⟳ Check").clicked() {
+            if ui.button("⟳ Check again").clicked() {
                 self.refresh_status(vec![r.name.clone()]);
                 ui.close();
             }
-            if ui.add_enabled(ok, egui::Button::new("Open in VS Code")).clicked() {
-                let m = ops::open_vscode(&r.name, &r.user).unwrap_or_else(|e| format!("✖ {e}"));
-                self.say(&m);
-                ui.close();
-            }
-            if ui.button(format!("Copy `ssh {}`", r.name)).clicked() {
+            if ui.button(format!("📋 Copy `ssh {}`", r.name)).clicked() {
                 ui.ctx().copy_text(format!("ssh {}", r.name));
                 ui.close();
             }
@@ -599,7 +731,7 @@ impl App {
                 self.dialog = Some(Dialog::Authorize(vec![(r.name.clone(), String::new())]));
                 ui.close();
             }
-            if ui.add_enabled(ok, egui::Button::new("Show keys")).clicked() {
+            if ui.add_enabled(ok, egui::Button::new("Show authorized keys")).clicked() {
                 self.load_keys(vec![r.name.clone()]);
                 self.page = Page::Access;
                 ui.close();
@@ -635,18 +767,24 @@ impl App {
         if !needs_setup || self.robots.is_empty() {
             return;
         }
-        egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0, AMBER)).show(ui, |ui| {
+        theme::banner(AMBER).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.colored_label(AMBER, "This PC is not (fully) set up for this fleet.");
-                if ui.button("🛠 Set up this PC").clicked() {
-                    self.install();
-                }
-                if ui.button("Details").clicked() {
-                    self.page = Page::Setup;
-                }
+                ui.label(RichText::new("⚠").color(AMBER).size(16.0));
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("This PC is not fully set up for this fleet").strong());
+                    ui.label(RichText::new("`ssh ROBOT` may not work until it is.").weak());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Details").clicked() {
+                        self.page = Page::Setup;
+                    }
+                    if ui.add(theme::primary("🛠 Set up this PC")).clicked() {
+                        self.install();
+                    }
+                });
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(8.0);
     }
 
     fn access_banner(&mut self, ui: &mut Ui) {
@@ -660,65 +798,75 @@ impl App {
         if refused.is_empty() {
             return;
         }
-        egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0, RED)).show(ui, |ui| {
-            ui.label(format!("This PC's key is not accepted by: {}.  Either:", refused.join(", ")));
+        theme::banner(RED).show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("🔑 Authorize with their passwords…").clicked() {
-                    self.dialog = Some(Dialog::Authorize(refused.iter().map(|n| (n.clone(), String::new())).collect()));
-                }
-                ui.label("or, on a PC that already has access, grant this key:");
-                if let Some(k) = &self.own_key {
-                    if ui.button("📋 Copy key").clicked() {
-                        ui.ctx().copy_text(k.line());
-                        self.say("copied this PC's public key");
+                ui.label(RichText::new("🔑").color(RED).size(16.0));
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(format!("This PC's key is not accepted by {}", refused.join(", "))).strong());
+                    ui.label(
+                        RichText::new("Authorize it with the robots' passwords, or copy the key to a PC that has access and grant it there.")
+                            .weak(),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(k) = &self.own_key {
+                        if ui.button("📋 Copy key").clicked() {
+                            ui.ctx().copy_text(k.line());
+                            self.say("copied this PC's public key");
+                        }
                     }
-                }
+                    if ui.add(theme::primary("🔑 Authorize…")).clicked() {
+                        self.dialog = Some(Dialog::Authorize(refused.iter().map(|n| (n.clone(), String::new())).collect()));
+                    }
+                });
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(8.0);
     }
 
     fn page_setup(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.page_setup_inner(ui));
     }
 
+    fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
+        ui.heading(RichText::new(title).strong());
+        ui.label(RichText::new(subtitle).weak());
+        ui.add_space(10.0);
+    }
+
     fn page_setup_inner(&mut self, ui: &mut Ui) {
-        ui.heading("Set up this PC");
-        ui.label(
-            "Makes `ssh ROBOT` work on this PC, whatever the robot's current IP.  Safe to re-run \
-             (do so after pulling fleet changes):",
-        );
-        ui.add_space(4.0);
-        for step in [
-            "1. checks that ssh, ssh-keyscan, ssh-keygen and ip are installed",
-            "2. installs this program to ~/.local/bin (ssh runs it to find robots) and a menu entry",
-            "3. copies the robots' host keys into ~/.ssh/known_hosts_robots",
-            "4. creates an SSH key (~/.ssh/id_ed25519) if this PC has none",
-            "5. writes the robot block at the top of ~/.ssh/config (backing up the old file)",
-        ] {
-            ui.label(RichText::new(step).weak());
-        }
-        ui.add_space(6.0);
+        Self::page_header(ui, "Set up this PC", "Makes `ssh ROBOT` work on this PC, whatever the robot's current IP.");
         let busy = self.busy("Setting up this PC");
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!busy && self.fleet.is_some(), egui::Button::new(RichText::new("🛠  Set up this PC").strong()).min_size([180.0, 30.0].into())).clicked() {
-                self.install();
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (i, step) in [
+                "Checks that ssh, ssh-keyscan, ssh-keygen and ip are installed",
+                "Installs this program to ~/.local/bin (ssh runs it to find robots) and a menu entry",
+                "Copies the robots' host keys into ~/.ssh/known_hosts_robots",
+                "Creates an SSH key (~/.ssh/id_ed25519) if this PC has none",
+                "Writes the robot block at the top of ~/.ssh/config (backing up the old file)",
+            ]
+            .iter()
+            .enumerate()
+            {
+                ui.horizontal(|ui| {
+                    theme::pill(ui, ACCENT, &(i + 1).to_string());
+                    ui.label(*step);
+                });
             }
-            if busy {
-                ui.spinner();
-            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let btn = theme::primary("🛠  Set up this PC").min_size([180.0, 32.0].into());
+                if ui.add_enabled(!busy && self.fleet.is_some(), btn).clicked() {
+                    self.install();
+                }
+                if busy {
+                    ui.spinner();
+                }
+                ui.label(RichText::new("Safe to run again; do so after pulling fleet changes.").weak());
+            });
         });
 
-        ui.add_space(14.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.heading("Checks");
-            if ui.button("⟳ Run checks").clicked() {
-                self.run_local_checks();
-                let n = self.names();
-                self.refresh_status(n);
-            }
-        });
         let (local, status) = {
             let s = self.lock();
             (s.local_checks.clone(), s.status.clone())
@@ -736,7 +884,28 @@ impl App {
                 _ => {}
             }
         }
-        {
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Checks").size(17.0).strong());
+            let problems = checks.iter().filter(|c| !c.ok).count();
+            if !checks.is_empty() {
+                if problems == 0 {
+                    theme::pill(ui, GREEN, "all good");
+                } else {
+                    theme::pill(ui, RED, &format!("{problems} to fix"));
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("⟳ Run checks").clicked() {
+                    self.run_local_checks();
+                    let n = self.names();
+                    self.refresh_status(n);
+                }
+            });
+        });
+        ui.add_space(4.0);
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             for c in &checks {
                 ui.horizontal(|ui| {
                     if c.ok {
@@ -746,7 +915,7 @@ impl App {
                     }
                     ui.label(&c.msg);
                     if let Some(fix) = &c.fix {
-                        self.fix_button(ui, fix);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.fix_button(ui, fix));
                     }
                 });
                 // The fix button already says what the hint would.
@@ -758,27 +927,32 @@ impl App {
                     });
                 }
             }
-            if checks.iter().all(|c| c.ok) && !checks.is_empty() {
-                ui.add_space(6.0);
-                ui.colored_label(GREEN, "All good.");
+            if checks.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("checking…");
+                });
             }
-        }
+        });
 
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("This PC");
-        egui::Grid::new("paths").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-            for (k, v) in [
-                ("ssh key", sshconf::key_path()),
-                ("ssh config", sshconf::config_path()),
-                ("host key registry", finder::registry_path()),
-                ("last-IP cache", finder::cache_path()),
-                ("ssh helper", ops::installed_bin()),
-            ] {
-                ui.label(k);
-                ui.monospace(v.display().to_string());
-                ui.end_row();
-            }
+        ui.add_space(14.0);
+        ui.label(RichText::new("Files on this PC").size(17.0).strong());
+        ui.add_space(4.0);
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Grid::new("paths").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                for (k, v) in [
+                    ("ssh key", sshconf::key_path()),
+                    ("ssh config", sshconf::config_path()),
+                    ("host key registry", finder::registry_path()),
+                    ("last-IP cache", finder::cache_path()),
+                    ("ssh helper", ops::installed_bin()),
+                ] {
+                    ui.label(RichText::new(k).weak());
+                    ui.monospace(v.display().to_string());
+                    ui.end_row();
+                }
+            });
         });
     }
 
@@ -810,145 +984,167 @@ impl App {
 
     fn page_access(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.heading("This PC's key");
-            match self.own_key.clone() {
-                Some(k) => {
-                    ui.horizontal(|ui| {
-                        ui.monospace(k.fingerprint());
-                        ui.label(k.label());
-                        if ui.button("📋 Copy public key").clicked() {
-                            ui.ctx().copy_text(k.line());
-                            self.say("copied this PC's public key");
-                        }
-                    });
-                    ui.label(
-                        RichText::new("Give it to someone with access, who grants it below; or authorize with the robots' passwords on the Robots page.")
-                            .weak(),
-                    );
-                }
-                None => {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(AMBER, format!("no {} yet", sshconf::pubkey_path().display()));
-                        if ui.button("Set up this PC").clicked() {
-                            self.install();
-                        }
-                    });
-                }
-            }
+            Self::page_header(ui, "Access", "Which PCs may log in to the robots. Each PC has its own key; revoking one shuts out only that PC.");
 
-            ui.add_space(12.0);
-            ui.separator();
-            ui.heading("Let another PC in");
-            ui.label("Paste the other PC's public key (its ~/.ssh/id_ed25519.pub, or the key text it shows):");
-            ui.add(
-                egui::TextEdit::multiline(&mut self.grant_text)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .code_editor()
-                    .hint_text("ssh-ed25519 AAAA… user@pc"),
-            );
-            let parsed = fleet::key_from_arg(&self.grant_text);
-            match &parsed {
-                Some(k) => {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(GREEN, "✔");
-                        ui.monospace(k.fingerprint());
-                        ui.label(k.label());
-                    });
-                }
-                None if !self.grant_text.trim().is_empty() => {
-                    ui.colored_label(RED, "not a public key");
-                }
-                None => {}
-            }
-            if self.grant_targets.is_empty() {
-                self.grant_targets = self.names().into_iter().collect();
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label("on:");
-                for n in self.names() {
-                    let mut on = self.grant_targets.contains(&n);
-                    if ui.checkbox(&mut on, &n).changed() {
-                        if on {
-                            self.grant_targets.insert(n);
-                        } else {
-                            self.grant_targets.remove(&n);
-                        }
-                    }
-                }
-            });
-            let targets: Vec<String> = self.names().into_iter().filter(|n| self.grant_targets.contains(n)).collect();
-            if ui.add_enabled(parsed.is_some() && !targets.is_empty(), egui::Button::new("Grant access")).clicked() {
-                let key = parsed.unwrap();
-                self.say("── Grant");
-                self.spawn("Granting access", move |w| {
-                    ops::grant(&key, &targets, &|m| w.say(m));
-                });
-            }
-
-            ui.add_space(12.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.heading("Keys on the robots");
-                if ui.button("⟳ Load from all robots").clicked() {
-                    let n = self.names();
-                    self.load_keys(n);
-                }
-            });
-            ui.label(RichText::new("Each PC has its own key; revoking one shuts out only that PC.").weak());
-            let keys = self.lock().keys.clone();
-            for n in self.names() {
-                let Some(state) = keys.get(&n) else { continue };
-                egui::CollapsingHeader::new(RichText::new(&n).strong()).id_salt(("keys", &n)).default_open(true).show(ui, |ui| match state {
-                    KeysState::Loading => {
-                        ui.spinner();
-                    }
-                    KeysState::Failed(e) => {
-                        ui.colored_label(RED, format!("✖ {e}"));
-                    }
-                    KeysState::Loaded(list) => {
-                        if list.is_empty() {
-                            ui.weak("no keys");
-                        }
-                        egui::Grid::new(("keylist", &n)).striped(true).num_columns(4).show(ui, |ui| {
-                            for e in list {
-                                ui.monospace(e.key.fingerprint());
-                                let mut label = RichText::new(e.key.label());
-                                if e.mine {
-                                    label = label.strong();
+            ui.label(RichText::new("This PC's key").size(17.0).strong());
+            ui.add_space(4.0);
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match self.own_key.clone() {
+                    Some(k) => {
+                        ui.horizontal(|ui| {
+                            ui.monospace(k.fingerprint());
+                            ui.label(RichText::new(k.label()).weak());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("📋 Copy public key").clicked() {
+                                    ui.ctx().copy_text(k.line());
+                                    self.say("copied this PC's public key");
                                 }
-                                ui.label(label);
-                                if e.mine {
-                                    ui.colored_label(GREEN, "this PC");
-                                } else {
-                                    ui.label("");
-                                }
-                                ui.horizontal(|ui| {
-                                    if ui.small_button("Revoke here").clicked() {
-                                        self.open_revoke(Who::Blob(e.key.blob.clone()), e.key.label().to_string(), vec![n.clone()]);
-                                    }
-                                    if ui.small_button("Revoke everywhere").clicked() {
-                                        self.open_revoke(Who::Blob(e.key.blob.clone()), e.key.label().to_string(), self.names());
-                                    }
-                                });
-                                ui.end_row();
+                            });
+                        });
+                        ui.label(
+                            RichText::new("Give it to someone with access, who grants it below; or authorize with the robots' passwords on the Robots page.")
+                                .weak(),
+                        );
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(AMBER, format!("no {} yet", sshconf::pubkey_path().display()));
+                            if ui.add(theme::primary("Set up this PC")).clicked() {
+                                self.install();
                             }
                         });
                     }
-                });
-            }
-
-            ui.add_space(12.0);
-            ui.separator();
-            ui.heading("Revoke a lost PC");
-            ui.label("By its key's comment (e.g. user@laptop), its SHA256:… fingerprint, or its public key text:");
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.revoke_text).desired_width(420.0));
-                if ui.add_enabled(!self.revoke_text.trim().is_empty(), egui::Button::new("Revoke on all robots…")).clicked() {
-                    let who = Who::parse(&self.revoke_text);
-                    let label = self.revoke_text.trim().to_string();
-                    self.open_revoke(who, label, self.names());
                 }
+            });
+
+            ui.add_space(14.0);
+            ui.label(RichText::new("Let another PC in").size(17.0).strong());
+            ui.add_space(4.0);
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label("Paste the other PC's public key (its ~/.ssh/id_ed25519.pub, or the key text it shows):");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.grant_text)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .code_editor()
+                        .hint_text("ssh-ed25519 AAAA… user@pc"),
+                );
+                let parsed = fleet::key_from_arg(&self.grant_text);
+                match &parsed {
+                    Some(k) => {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(GREEN, "✔");
+                            ui.monospace(k.fingerprint());
+                            ui.label(k.label());
+                        });
+                    }
+                    None if !self.grant_text.trim().is_empty() => {
+                        ui.colored_label(RED, "not a public key");
+                    }
+                    None => {}
+                }
+                if self.grant_targets.is_empty() {
+                    self.grant_targets = self.names().into_iter().collect();
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("On:");
+                    for n in self.names() {
+                        let mut on = self.grant_targets.contains(&n);
+                        if ui.checkbox(&mut on, &n).changed() {
+                            if on {
+                                self.grant_targets.insert(n);
+                            } else {
+                                self.grant_targets.remove(&n);
+                            }
+                        }
+                    }
+                });
+                let targets: Vec<String> = self.names().into_iter().filter(|n| self.grant_targets.contains(n)).collect();
+                if ui.add_enabled(parsed.is_some() && !targets.is_empty(), theme::primary("Grant access")).clicked() {
+                    let key = parsed.unwrap();
+                    self.say("── Grant");
+                    self.spawn("Granting access", move |w| {
+                        ops::grant(&key, &targets, &|m| w.say(m));
+                    });
+                }
+            });
+
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Keys on the robots").size(17.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("⟳ Load from all robots").clicked() {
+                        let n = self.names();
+                        self.load_keys(n);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            let keys = self.lock().keys.clone();
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if keys.is_empty() {
+                    ui.weak("Not loaded yet: press Load from all robots.");
+                }
+                for n in self.names() {
+                    let Some(state) = keys.get(&n) else { continue };
+                    egui::CollapsingHeader::new(RichText::new(&n).strong()).id_salt(("keys", &n)).default_open(true).show(ui, |ui| match state {
+                        KeysState::Loading => {
+                            ui.spinner();
+                        }
+                        KeysState::Failed(e) => {
+                            ui.colored_label(RED, format!("✖ {e}"));
+                        }
+                        KeysState::Loaded(list) => {
+                            if list.is_empty() {
+                                ui.weak("no keys");
+                            }
+                            egui::Grid::new(("keylist", &n)).striped(true).num_columns(4).spacing([14.0, 6.0]).show(ui, |ui| {
+                                for e in list {
+                                    ui.monospace(e.key.fingerprint());
+                                    let mut label = RichText::new(e.key.label());
+                                    if e.mine {
+                                        label = label.strong();
+                                    }
+                                    ui.label(label);
+                                    if e.mine {
+                                        theme::pill(ui, GREEN, "this PC");
+                                    } else {
+                                        ui.label("");
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Revoke here").clicked() {
+                                            self.open_revoke(Who::Blob(e.key.blob.clone()), e.key.label().to_string(), vec![n.clone()]);
+                                        }
+                                        if ui.small_button("Revoke everywhere").clicked() {
+                                            self.open_revoke(Who::Blob(e.key.blob.clone()), e.key.label().to_string(), self.names());
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+
+            ui.add_space(14.0);
+            ui.label(RichText::new("Revoke a lost PC").size(17.0).strong());
+            ui.add_space(4.0);
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label("By its key's comment (e.g. user@laptop), its SHA256:… fingerprint, or its public key text:");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.revoke_text).desired_width(420.0).hint_text("user@laptop"));
+                    let btn = egui::Button::new(RichText::new("Revoke on all robots…").color(RED));
+                    if ui.add_enabled(!self.revoke_text.trim().is_empty(), btn).clicked() {
+                        let who = Who::parse(&self.revoke_text);
+                        let label = self.revoke_text.trim().to_string();
+                        self.open_revoke(who, label, self.names());
+                    }
+                });
             });
         });
     }
@@ -968,113 +1164,127 @@ impl App {
             (s.scan.clone(), s.scanning)
         };
         ui.horizontal(|ui| {
-            ui.heading("Network");
-            if ui.add_enabled(!scanning, egui::Button::new("📡 Scan for SSH hosts")).clicked() {
-                self.scan();
-            }
-            if scanning {
-                ui.spinner();
-                ui.label("probing every address on this PC's networks…");
-            }
+            ui.heading(RichText::new("Network").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled(!scanning, theme::primary("📡 Scan for SSH hosts")).clicked() {
+                    self.scan();
+                }
+                if scanning {
+                    ui.label(RichText::new("probing every address on this PC's networks…").weak());
+                    ui.spinner();
+                }
+            });
         });
         ui.label(
             RichText::new(
-                "Lists every machine with an open SSH port on this PC's networks, and names the ones whose \
-                 host key belongs to a robot.  A new robot shows up here unnamed: add it from the list.",
+                "Every machine with an open SSH port on this PC's networks. Robots are recognised by their host key; \
+                 a new robot shows up unnamed, ready to add.",
             )
             .weak(),
         );
-        ui.add_space(6.0);
-        let Some(scan) = scan else { return };
-        ui.label(format!("{} SSH hosts on {}", scan.hosts.len(), if scan.nets.is_empty() { "no network".into() } else { scan.nets.join(", ") }));
+        ui.add_space(10.0);
+        let Some(scan) = scan else {
+            if !scanning {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new("Not scanned yet").weak()));
+            }
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            theme::pill(ui, ACCENT, &format!("{} SSH hosts", scan.hosts.len()));
+            ui.label(RichText::new(if scan.nets.is_empty() { "no network".into() } else { scan.nets.join(", ") }).weak());
+            if !scan.missing.is_empty() {
+                theme::pill(ui, AMBER, &format!("not found: {}", scan.missing.join(", ")));
+            }
+        });
         for n in &scan.notes {
             ui.colored_label(AMBER, n);
         }
-        if !scan.missing.is_empty() {
-            ui.colored_label(AMBER, format!("not found: {}", scan.missing.join(", ")));
-        }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("scan").striped(true).num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
-                for h in ["Address", "Robot", "Host key", ""] {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for h in &scan.hosts {
-                    ui.monospace(&h.ip);
-                    match &h.name {
-                        Some(n) => ui.label(RichText::new(n).strong().color(GREEN)),
-                        None => ui.weak("–"),
-                    };
-                    ui.monospace(h.fingerprint().unwrap_or_else(|| "(no host key)".into()));
-                    if h.name.is_none() && !h.keys.is_empty() {
-                        if ui.small_button("Add as robot…").clicked() {
-                            self.open_add(String::new(), String::new(), h.ip.clone(), false);
-                        }
-                    } else {
-                        ui.label("");
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Grid::new("scan").striped(true).num_columns(4).spacing([20.0, 8.0]).show(ui, |ui| {
+                    for h in ["Address", "Robot", "Host key", ""] {
+                        ui.label(RichText::new(h).weak());
                     }
                     ui.end_row();
-                }
+                    for h in &scan.hosts {
+                        ui.monospace(&h.ip);
+                        match &h.name {
+                            Some(n) => theme::pill(ui, GREEN, n),
+                            None => ui.weak("–"),
+                        };
+                        ui.monospace(h.fingerprint().unwrap_or_else(|| "(no host key)".into()));
+                        if h.name.is_none() && !h.keys.is_empty() {
+                            if ui.small_button("➕ Add as robot…").clicked() {
+                                self.open_add(String::new(), String::new(), h.ip.clone(), false);
+                            }
+                        } else {
+                            ui.label("");
+                        }
+                        ui.end_row();
+                    }
+                });
             });
         });
     }
 
     fn page_fleet(&mut self, ui: &mut Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.heading("Fleet");
-            ui.label(
-                RichText::new(
-                    "A fleet is a directory with robots.conf (robot name and login user) and known_hosts_robots \
-                     (the robots' host keys, which are public).  Keep it in git so every PC shares it.",
-                )
-                .weak(),
+            Self::page_header(
+                ui,
+                "Fleet & git",
+                "A fleet is a directory with robots.conf (robot name and login user) and known_hosts_robots \
+                 (the robots' public host keys). Keep it in git so every PC shares it.",
             );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Directory:");
-                ui.add(egui::TextEdit::singleline(&mut self.fleet_input).desired_width(460.0));
-            });
-            let dir = PathBuf::from(self.fleet_input.trim());
-            let has_conf = dir.join(fleet::CONF_NAME).is_file();
-            ui.horizontal(|ui| {
-                if ui.add_enabled(has_conf, egui::Button::new("Open fleet")).clicked() {
-                    self.open_fleet(Fleet::new(&dir));
-                    self.page = Page::Robots;
-                }
-                if ui
-                    .add_enabled(!has_conf && !self.fleet_input.trim().is_empty(), egui::Button::new("Create new fleet here"))
-                    .on_hover_text("Writes an empty robots.conf and known_hosts_robots")
-                    .clicked()
-                {
-                    match Fleet::create(&dir) {
-                        Ok(f) => {
-                            self.say(&format!("created a new fleet in {}", f.dir.display()));
-                            self.open_fleet(f);
-                            self.page = Page::Robots;
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label("Directory");
+                    ui.add(egui::TextEdit::singleline(&mut self.fleet_input).desired_width(460.0).hint_text("/path/to/fleet"));
+                });
+                let dir = PathBuf::from(self.fleet_input.trim());
+                let has_conf = dir.join(fleet::CONF_NAME).is_file();
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(has_conf, theme::primary("Open fleet")).clicked() {
+                        self.open_fleet(Fleet::new(&dir));
+                        self.page = Page::Robots;
+                    }
+                    if ui
+                        .add_enabled(!has_conf && !self.fleet_input.trim().is_empty(), egui::Button::new("Create new fleet here"))
+                        .on_hover_text("Writes an empty robots.conf and known_hosts_robots")
+                        .clicked()
+                    {
+                        match Fleet::create(&dir) {
+                            Ok(f) => {
+                                self.say(&format!("created a new fleet in {}", f.dir.display()));
+                                self.open_fleet(f);
+                                self.page = Page::Robots;
+                            }
+                            Err(e) => self.say(&format!("✖ {e}")),
                         }
-                        Err(e) => self.say(&format!("✖ {e}")),
                     }
-                }
-                if !self.fleet_input.trim().is_empty() {
-                    if has_conf {
-                        ui.colored_label(GREEN, "robots.conf found");
-                    } else {
-                        ui.weak("no robots.conf there");
-                    }
-                }
-            });
-            let recent: Vec<PathBuf> = self.settings.recent.iter().filter(|d| d.join(fleet::CONF_NAME).is_file()).cloned().collect();
-            if recent.len() > 1 {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Recent:");
-                    for d in recent {
-                        if ui.small_button(d.display().to_string()).clicked() {
-                            self.open_fleet(Fleet::new(&d));
+                    if !self.fleet_input.trim().is_empty() {
+                        if has_conf {
+                            theme::pill(ui, GREEN, "robots.conf found");
+                        } else {
+                            ui.weak("no robots.conf there");
                         }
                     }
                 });
-            }
+                let recent: Vec<PathBuf> = self.settings.recent.iter().filter(|d| d.join(fleet::CONF_NAME).is_file()).cloned().collect();
+                if recent.len() > 1 {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Recent:").weak());
+                        for d in recent {
+                            if ui.small_button(d.display().to_string()).clicked() {
+                                self.open_fleet(Fleet::new(&d));
+                            }
+                        }
+                    });
+                }
+            });
 
             let Some(f) = self.fleet.clone() else {
                 ui.add_space(10.0);
@@ -1082,70 +1292,81 @@ impl App {
                 return;
             };
 
-            ui.add_space(12.0);
-            ui.separator();
-            ui.strong(fleet::CONF_NAME);
+            ui.add_space(14.0);
+            ui.label(RichText::new(fleet::CONF_NAME).size(17.0).strong());
+            ui.add_space(4.0);
             let mut text = self.conf_text.clone();
             ui.add(egui::TextEdit::multiline(&mut text).code_editor().desired_width(f32::INFINITY).interactive(false));
 
-            ui.add_space(12.0);
-            ui.separator();
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
-                ui.heading("Sharing through git");
-                if ui.small_button("⟳").clicked() {
-                    self.refresh_git();
+                ui.label(RichText::new("Sharing through git").size(17.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("⟳").on_hover_text("Read git status again").clicked() {
+                        self.refresh_git();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            let git = self.lock().git.clone();
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match git {
+                    None => {
+                        ui.spinner();
+                    }
+                    Some(GitInfo { repo: None, .. }) => {
+                        ui.label("This fleet directory is not in a git repository.  Copy robots.conf and known_hosts_robots to other PCs some other way.");
+                    }
+                    Some(g) => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("repository").weak());
+                            ui.monospace(g.repo.unwrap_or_default());
+                            ui.label(RichText::new("branch").weak());
+                            ui.monospace(&g.branch);
+                            ui.label(RichText::new(&g.ahead_behind).weak());
+                        });
+                        if g.fleet_changes.is_empty() {
+                            theme::pill(ui, GREEN, "fleet files committed");
+                        } else {
+                            theme::pill(ui, AMBER, "uncommitted fleet changes");
+                            for c in &g.fleet_changes {
+                                ui.monospace(c);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("⬇ Pull and set up again").on_hover_text("git pull --ff-only, then Set up this PC").clicked() {
+                                self.say("── Pull fleet changes");
+                                let fl = f.clone();
+                                self.spawn("Pulling", move |w| {
+                                    if ops::git_pull(&fl, &|m| w.say(m)) {
+                                        let ok = ops::install(&fl, &|m| w.say(m));
+                                        let names: Vec<String> = fl.load().unwrap_or_default().into_iter().map(|r| r.name).collect();
+                                        let checks = ops::doctor_local(&fl);
+                                        let info = ops::git_info(&fl);
+                                        w.with(|s| {
+                                            s.reload_fleet = true;
+                                            s.local_checks = Some(checks);
+                                            s.git = Some(info);
+                                            if ok {
+                                                s.refresh_status = names;
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                            if ui
+                                .add_enabled(!g.fleet_changes.is_empty(), egui::Button::new("⬆ Commit and push fleet files…"))
+                                .on_hover_text("Commits only robots.conf and known_hosts_robots")
+                                .clicked()
+                            {
+                                self.dialog = Some(Dialog::Push { message: "robot-ssh: update robot fleet".into() });
+                            }
+                        });
+                    }
                 }
             });
-            let git = self.lock().git.clone();
-            match git {
-                None => {
-                    ui.spinner();
-                }
-                Some(GitInfo { repo: None, .. }) => {
-                    ui.label("This fleet directory is not in a git repository.  Copy robots.conf and known_hosts_robots to other PCs some other way.");
-                }
-                Some(g) => {
-                    ui.label(format!("repository {} on branch {}; {}", g.repo.unwrap_or_default(), g.branch, g.ahead_behind));
-                    if g.fleet_changes.is_empty() {
-                        ui.colored_label(GREEN, "fleet files committed");
-                    } else {
-                        ui.colored_label(AMBER, "uncommitted fleet changes:");
-                        for c in &g.fleet_changes {
-                            ui.monospace(c);
-                        }
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("⬇ Pull and set up again").on_hover_text("git pull --ff-only, then Set up this PC").clicked() {
-                            self.say("── Pull fleet changes");
-                            let fl = f.clone();
-                            self.spawn("Pulling", move |w| {
-                                if ops::git_pull(&fl, &|m| w.say(m)) {
-                                    let ok = ops::install(&fl, &|m| w.say(m));
-                                    let names: Vec<String> = fl.load().unwrap_or_default().into_iter().map(|r| r.name).collect();
-                                    let checks = ops::doctor_local(&fl);
-                                    let info = ops::git_info(&fl);
-                                    w.with(|s| {
-                                        s.reload_fleet = true;
-                                        s.local_checks = Some(checks);
-                                        s.git = Some(info);
-                                        if ok {
-                                            s.refresh_status = names;
-                                        }
-                                    });
-                                }
-                            });
-                        }
-                        if ui
-                            .add_enabled(!g.fleet_changes.is_empty(), egui::Button::new("⬆ Commit and push fleet files…"))
-                            .on_hover_text("Commits only robots.conf and known_hosts_robots")
-                            .clicked()
-                        {
-                            self.dialog = Some(Dialog::Push { message: "robot-ssh: update robot fleet".into() });
-                        }
-                    });
-                }
-            }
         });
     }
 
@@ -1221,7 +1442,8 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let can = valid.is_ok() && !ip.is_empty();
-                    if ui.add_enabled(can, egui::Button::new("Look up host key")).clicked() {
+                    let lookup = if add_keys.is_none() { theme::primary("Look up host key") } else { egui::Button::new("Look up again") };
+                    if ui.add_enabled(can, lookup).clicked() {
                         self.lock().preview = Some(Preview { name: name.clone(), ip: ip.clone(), result: None });
                         let (n, i) = (name.clone(), ip.clone());
                         self.spawn("Looking up host key", move |w| {
@@ -1236,7 +1458,7 @@ impl App {
                         });
                     }
                     let busy = self.busy("Adding robot");
-                    if ui.add_enabled(can && add_keys.is_some() && !busy, egui::Button::new(RichText::new("Trust this key and add").strong())).clicked() {
+                    if ui.add_enabled(can && add_keys.is_some() && !busy, theme::primary("Trust this key and add")).clicked() {
                         let keys = add_keys.clone().unwrap();
                         let Some(fl) = self.fleet.clone() else { return };
                         let (n, u, i) = (name.clone(), user.clone(), ip.clone());
@@ -1281,7 +1503,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ready = list.iter().any(|(_, p)| !p.is_empty()) && self.own_key.is_some();
-                    if ui.add_enabled(ready, egui::Button::new(RichText::new("Authorize").strong())).clicked() {
+                    if ui.add_enabled(ready, theme::primary("Authorize")).clicked() {
                         let jobs: Vec<(String, String)> = list.drain(..).filter(|(_, p)| !p.is_empty()).collect();
                         self.say("── Authorize this PC");
                         self.spawn("Authorizing", move |w| {
@@ -1320,7 +1542,7 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(list.iter().any(|(_, p)| !p.is_empty()), egui::Button::new("Enable")).clicked() {
+                    if ui.add_enabled(list.iter().any(|(_, p)| !p.is_empty()), theme::primary("Enable")).clicked() {
                         let jobs: Vec<(String, String, String)> = list
                             .drain(..)
                             .filter(|(_, p)| !p.is_empty())
@@ -1448,7 +1670,7 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!message.trim().is_empty(), egui::Button::new("Commit and push")).clicked() {
+                    if ui.add_enabled(!message.trim().is_empty(), theme::primary("Commit and push")).clicked() {
                         if let Some(fl) = self.fleet.clone() {
                             let msg = message.trim().to_string();
                             self.say("── Commit and push");
@@ -1476,19 +1698,26 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         self.debug_screenshot(ui);
 
-        egui::Panel::top("top").show(ui, |ui| {
-            ui.add_space(4.0);
+        let bar = egui::Frame::new().fill(theme::sidebar_fill(ui)).inner_margin(egui::Margin::symmetric(14, 9));
+        egui::Panel::top("top").frame(bar).show(ui, |ui| {
             self.top_bar(ui);
-            ui.add_space(4.0);
         });
-        egui::Panel::bottom("log").resizable(true).default_size(170.0).show(ui, |ui| {
-            ui.add_space(4.0);
-            self.log_panel(ui);
-        });
-        egui::Panel::left("nav").resizable(false).default_size(170.0).show(ui, |ui| {
+        let log_frame = egui::Frame::new().fill(theme::sidebar_fill(ui)).inner_margin(egui::Margin::symmetric(14, 6));
+        if self.log_open {
+            egui::Panel::bottom("log").frame(log_frame).resizable(true).default_size(200.0).show(ui, |ui| {
+                self.log_panel(ui);
+            });
+        } else {
+            egui::Panel::bottom("log_bar").frame(log_frame).resizable(false).show(ui, |ui| {
+                self.log_bar(ui);
+            });
+        }
+        let side = egui::Frame::new().fill(theme::sidebar_fill(ui)).inner_margin(egui::Margin::symmetric(10, 4));
+        egui::Panel::left("nav").frame(side).resizable(false).exact_size(190.0).show(ui, |ui| {
             self.nav(ui);
         });
-        egui::CentralPanel::default_margins().show(ui, |ui| match self.page {
+        let main = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::same(20));
+        egui::CentralPanel::default().frame(main).show(ui, |ui| match self.page {
             Page::Robots => self.page_robots(ui),
             Page::Setup => self.page_setup(ui),
             Page::Access => self.page_access(ui),
@@ -1520,6 +1749,11 @@ impl App {
     /// saves the window after a few seconds and exits.
     fn debug_screenshot(&mut self, ui: &mut Ui) {
         let Ok(path) = std::env::var("ROBOT_SSH_GUI_SHOT") else { return };
+        // Ignore mouse and keyboard: the window may open under the cursor.
+        ui.ctx().input_mut(|i| {
+            i.events.clear();
+            i.pointer = Default::default();
+        });
         let t = ui.ctx().input(|i| i.time);
         if t < 0.1 {
             self.page = match std::env::var("ROBOT_SSH_GUI_PAGE").as_deref() {

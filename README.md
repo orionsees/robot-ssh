@@ -59,6 +59,8 @@ Setup adds **Robot SSH** to your app menu and the robots to `~/.ssh/config`. Try
 ssh <robot-name>
 ```
 
+The **Terminal** button opens your desktop's default terminal (GNOME, KDE, Xfce, Cinnamon and MATE settings are read). Set `$TERMINAL` to pick another one.
+
 ## Updates
 
 Robot SSH updates itself from the [latest release](https://github.com/orionsees/robot-ssh/releases/latest) when it starts, then asks you to restart.
@@ -83,7 +85,8 @@ cargo build --release
 ## Uninstall
 
 ```bash
-rm ~/.local/bin/robot-ssh-gui ~/.local/share/applications/robot-ssh-gui.desktop
+rm ~/.local/bin/robot-ssh-gui ~/.local/share/applications/robot-ssh-gui.desktop \
+   ~/.local/share/icons/hicolor/256x256/apps/robot-ssh-gui.png
 ```
 
 Then delete the block between `# >>> robot-ssh >>>` and `# <<< robot-ssh <<<` in `~/.ssh/config`.

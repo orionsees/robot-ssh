@@ -1,6 +1,6 @@
 [package]
 name = "robot-ssh-gui"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "GUI to set up a PC for an SSH robot fleet (robots.conf + known_hosts_robots) and manage access"
 

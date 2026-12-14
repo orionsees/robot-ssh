@@ -8,6 +8,7 @@ mod fleet;
 mod ops;
 mod settings;
 mod sshconf;
+mod theme;
 mod update;
 
 use std::path::PathBuf;
@@ -320,8 +321,12 @@ fn cli_status(f: &fleet::Fleet) -> ExitCode {
 }
 
 fn run_gui(fleet_arg: Option<PathBuf>) -> ExitCode {
+    let mut viewport = eframe::egui::ViewportBuilder::default();
+    if let Some(icon) = theme::icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("Robot SSH")
             .with_app_id("robot-ssh-gui")
             .with_inner_size([1100.0, 760.0])
